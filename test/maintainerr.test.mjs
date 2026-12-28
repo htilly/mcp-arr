@@ -25,6 +25,14 @@ const COLLECTION = {
   arrAction: 0, deleteAfterDays: 15, totalSizeBytes: 10 * 1024 ** 3, mediaCount: 1, media: [],
 };
 
+const RULE = { operator: null, action: 0, firstVal: [0, 1], customVal: { ruleTypeId: 0, value: '30' }, section: 0 };
+const GROUP = {
+  id: 7, name: 'Old movies', description: 'd', libraryId: '1', dataType: 'movie', isActive: true, useRules: true,
+  rules: [{ id: 1, ruleJson: JSON.stringify(RULE), section: 0 }],
+  notifications: [{ id: 3, options: '{"token":"notify-secret"}' }],
+  collection: { arrAction: 0, deleteAfterDays: 30, radarrSettingsId: 2, sonarrSettingsId: null, tagInArr: true, keepLogsForMonths: 12, listExclusions: true },
+};
+
 before(async () => {
   stub = createServer((req, res) => {
     let body = '';
@@ -53,6 +61,12 @@ before(async () => {
         return send(parsed.collectionId === 99 ? { code: 0, result: 'Failed - no rule group' } : { code: 1, result: 'Success' }, 201);
       }
       if (path === '/api/collections/media/postpone') return send({ addDate: '2026-11-08', deleteAfterDays: 15, deletionDate: '2026-11-23' });
+      if (path === '/api/rules/7') return send(GROUP);
+      if (path === '/api/rules' && req.method !== 'GET') return send({ code: 1, result: 'Success' });
+      if (path === '/api/settings/radarr') return send([{ id: 2, serverName: 'Radarr', apiKey: 'radarr-secret' }]);
+      if (path === '/api/settings/sonarr') return send([]);
+      if (path === '/api/media-server/libraries') return send([{ id: '1', title: 'Movies' }]);
+      if (path === '/api/rules/constants') return send({ applications: [{ id: 0 }, { id: 1 }] });
       send({});
     });
   });
@@ -171,4 +185,38 @@ test('Maintainerr conflict messages are passed on', async () => {
   const result = await call(client, 'maintainerr_run_rules', {});
   assert.equal(result.isError, true);
   assert.match(result.text, /409.*already running/);
+});
+
+test('rule group update keeps every setting that was not changed', async () => {
+  const client = await connect();
+  await call(client, 'maintainerr_update_rule_group', { ruleGroupId: 7, deleteAfterDays: 60, confirm: true });
+  const put = requests.find((r) => r.method === 'PUT');
+  assert.equal(put.body.id, 7);
+  assert.equal(put.body.collection.deleteAfterDays, 60);
+  assert.equal(put.body.collection.keepLogsForMonths, 12);
+  assert.equal(put.body.arrAction, 0);
+  assert.equal(put.body.radarrSettingsId, 2);
+  assert.equal(put.body.tagInArr, true);
+  assert.equal(put.body.listExclusions, true);
+  assert.deepEqual(put.body.rules, [RULE]);
+  assert.deepEqual(put.body.notifications, GROUP.notifications);
+});
+
+test('rule group writes need confirm, and new groups delete nothing by default', async () => {
+  const client = await connect();
+  const args = { name: 'x', libraryId: '1', dataType: 'movie', rules: [RULE] };
+  const refused = await call(client, 'maintainerr_create_rule_group', args);
+  assert.equal(refused.isError, true);
+  await call(client, 'maintainerr_create_rule_group', { ...args, confirm: true });
+  const post = requests.find((r) => r.method === 'POST');
+  assert.equal(post.body.arrAction, 4);
+  assert.equal(post.body.isActive, false);
+});
+
+test('rule lookups never return API keys or notification secrets', async () => {
+  const client = await connect();
+  for (const [name, args] of [['maintainerr_get_rule_options', {}], ['maintainerr_get_rule_group', { ruleGroupId: 7 }]]) {
+    const out = JSON.stringify(await call(client, name, args));
+    assert.doesNotMatch(out, /radarr-secret|notify-secret/);
+  }
 });

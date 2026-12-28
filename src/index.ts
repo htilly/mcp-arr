@@ -47,7 +47,7 @@ import { trashClient, TrashService } from "./trash-client.js";
 import { TautulliClient } from "./tautulli-client.js";
 import { OverseerrClient } from "./overseerr-client.js";
 import { BazarrClient, BazarrSubtitle } from "./bazarr-client.js";
-import { MaintainerrClient } from "./maintainerr-client.js";
+import { MaintainerrClient, type RuleGroupChanges, type RuleGroupInput } from "./maintainerr-client.js";
 import { ConfigStore, EffectiveConfig, SERVICE_DEFS, secretValues } from "./config-store.js";
 import { LoadedIntegration, loadIntegration } from "./integration.js";
 import { INTEGRATIONS } from "./integrations/index.js";
@@ -1448,6 +1448,48 @@ if (overseerrClient) {
       },
     },
     {
+      name: "overseerr_request_media",
+      description: "Request a movie or TV show in Overseerr/Seerr. With an admin API key the request is approved at once and sent to Radarr/Sonarr. Find tmdbId with overseerr_search; server, profile and root folder ids with overseerr_get_services",
+      inputSchema: {
+        type: "object" as const,
+        properties: {
+          mediaType: { type: "string", enum: ["movie", "tv"] },
+          tmdbId: { type: "integer", minimum: 1, description: "TMDB id" },
+          seasons: { type: "array", items: { type: "integer", minimum: 0 }, description: "TV only: season numbers to request" },
+          allSeasons: { type: "boolean", description: "TV only: request every season" },
+          is4k: { type: "boolean" },
+          serverId: { type: "integer", minimum: 0, description: "Radarr/Sonarr server (default: Overseerr's default)" },
+          profileId: { type: "integer", minimum: 1, description: "Quality profile" },
+          rootFolder: { type: "string" },
+        },
+        required: ["mediaType", "tmdbId"],
+      },
+    },
+    {
+      name: "overseerr_get_media_details",
+      description: "Get details for one movie or TV show: overview, genres, seasons and whether it is already available or requested",
+      inputSchema: {
+        type: "object" as const,
+        properties: {
+          mediaType: { type: "string", enum: ["movie", "tv"] },
+          tmdbId: { type: "integer", minimum: 1, description: "TMDB id" },
+        },
+        required: ["mediaType", "tmdbId"],
+      },
+    },
+    {
+      name: "overseerr_get_services",
+      description: "Get the Radarr (movie) or Sonarr (tv) servers configured in Overseerr. With serverId: that server's quality profiles and root folders",
+      inputSchema: {
+        type: "object" as const,
+        properties: {
+          mediaType: { type: "string", enum: ["movie", "tv"] },
+          serverId: { type: "integer", minimum: 0 },
+        },
+        required: ["mediaType"],
+      },
+    },
+    {
       name: "overseerr_status",
       description: "Get Overseerr server status and version",
       inputSchema: { type: "object" as const, properties: {}, required: [] },
@@ -1610,6 +1652,18 @@ if (maintainerrClient) {
     page: { type: "integer", minimum: 1, description: "Page number (default: 1)" },
     size: { type: "integer", minimum: 1, maximum: 100, description: "Items per page (default: 25, max: 100)" },
   };
+  const ruleProps = {
+    description: { type: "string" },
+    isActive: { type: "boolean", description: "Whether the rule group runs on schedule" },
+    arrAction: { type: "integer", minimum: 0, maximum: 6, description: "When the grace period ends: 0 delete, 1 unmonitor and delete all files, 2 unmonitor and delete existing files, 3 unmonitor (keep files), 4 do nothing, 5 delete show if empty, 6 unmonitor show if empty" },
+    deleteAfterDays: { type: "integer", minimum: 0, maximum: 3650, description: "Grace period in days" },
+    ruleHandlerCronSchedule: { type: "string", description: "Own cron schedule for this group" },
+    rules: {
+      type: "array",
+      items: { type: "object" },
+      description: "Rules in order: {operator: null for the first, then 0 (AND) or 1 (OR), action: comparison (0 bigger, 1 smaller, 2 equals, 3 not equals, 4 contains, 5 before, 6 after, 7 in last, 8 in next, 9 not contains, 18 exists, 19 not exists), firstVal: [applicationId, propertyId], customVal: {ruleTypeId, value} or lastVal: [applicationId, propertyId], section: 0, 1, ...}. Ids come from maintainerr_get_rule_options; copy the shape from maintainerr_get_rule_group",
+    },
+  };
   TOOLS.push(
     {
       name: "maintainerr_status",
@@ -1650,6 +1704,62 @@ if (maintainerrClient) {
       name: "maintainerr_get_rules",
       description: "Get Maintainerr rule groups: name, description, library, media type, active state, collection and number of rules",
       inputSchema: { type: "object" as const, properties: {}, required: [] },
+    },
+    {
+      name: "maintainerr_get_rule_group",
+      description: "Get one rule group with all its rules and collection settings",
+      inputSchema: {
+        type: "object" as const,
+        properties: { ruleGroupId: { type: "integer", minimum: 1, description: "Id from maintainerr_get_rules" } },
+        required: ["ruleGroupId"],
+      },
+    },
+    {
+      name: "maintainerr_get_rule_options",
+      description: "Get what is needed to write rules: library ids, Radarr/Sonarr server ids and the rule properties per application. The full list is long; pass application to limit it",
+      inputSchema: {
+        type: "object" as const,
+        properties: { application: { type: "integer", minimum: 0, description: "Only properties of this application id (0 Plex, 1 Radarr, 2 Sonarr)" } },
+        required: [],
+      },
+    },
+    {
+      name: "maintainerr_create_rule_group",
+      description: "Create a rule group and its collection. Defaults to inactive with action 'do nothing'. Show the user the rules before creating",
+      inputSchema: {
+        type: "object" as const,
+        properties: {
+          name: { type: "string" },
+          libraryId: { type: "string", description: "From maintainerr_get_rule_options" },
+          dataType: { type: "string", enum: ["movie", "show", "season", "episode"] },
+          radarrSettingsId: { type: "integer", minimum: 1 },
+          sonarrSettingsId: { type: "integer", minimum: 1 },
+          ...ruleProps,
+        },
+        required: ["name", "libraryId", "dataType", "rules"],
+      },
+    },
+    {
+      name: "maintainerr_update_rule_group",
+      description: "Change a rule group. Only the fields given are changed; rules replaces the whole list. Library and media type cannot be changed here",
+      inputSchema: {
+        type: "object" as const,
+        properties: {
+          ruleGroupId: { type: "integer", minimum: 1 },
+          name: { type: "string" },
+          ...ruleProps,
+        },
+        required: ["ruleGroupId"],
+      },
+    },
+    {
+      name: "maintainerr_delete_rule_group",
+      description: "Delete a rule group and its collection. Media files are not deleted",
+      inputSchema: {
+        type: "object" as const,
+        properties: { ruleGroupId: { type: "integer", minimum: 1 } },
+        required: ["ruleGroupId"],
+      },
     },
     {
       name: "maintainerr_get_exclusions",
@@ -3944,6 +4054,92 @@ async function callTool(params: { name: string; arguments?: Record<string, unkno
         };
       }
 
+      case "overseerr_request_media": {
+        if (!overseerrClient) throw new Error("Overseerr not configured");
+        const a = args as {
+          mediaType: 'movie' | 'tv'; tmdbId: number; seasons?: number[]; allSeasons?: boolean;
+          is4k?: boolean; serverId?: number; profileId?: number; rootFolder?: string;
+        };
+        const seasons = a.mediaType === 'tv' ? (a.allSeasons ? 'all' as const : a.seasons) : undefined;
+        if (a.mediaType === 'tv' && (!seasons || seasons.length === 0)) {
+          throw new ToolArgumentError("TV requests need seasons or allSeasons: true");
+        }
+        const data = await overseerrClient.createRequest({
+          mediaType: a.mediaType,
+          mediaId: a.tmdbId,
+          seasons,
+          is4k: a.is4k,
+          serverId: a.serverId,
+          profileId: a.profileId,
+          rootFolder: a.rootFolder,
+        });
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              success: true,
+              requestId: data.id,
+              status: OverseerrClient.formatRequestStatus(data.status),
+            }, null, 2),
+          }],
+        };
+      }
+
+      case "overseerr_get_media_details": {
+        if (!overseerrClient) throw new Error("Overseerr not configured");
+        const { mediaType, tmdbId } = args as { mediaType: 'movie' | 'tv'; tmdbId: number };
+        const d = await (mediaType === 'movie' ? overseerrClient.getMovie(tmdbId) : overseerrClient.getTv(tmdbId)) as {
+          title?: string; name?: string; releaseDate?: string; firstAirDate?: string; status?: string;
+          runtime?: number; overview?: string; genres?: Array<{ name: string }>;
+          seasons?: Array<{ seasonNumber: number; episodeCount?: number }>;
+          mediaInfo?: { status?: number; status4k?: number; seasons?: Array<{ seasonNumber: number; status: number }> };
+        };
+        return {
+          content: [{
+            type: "text",
+            text: JSON.stringify({
+              tmdbId,
+              mediaType,
+              title: d.title ?? d.name,
+              releaseDate: d.releaseDate ?? d.firstAirDate,
+              releaseStatus: d.status,
+              runtime: d.runtime,
+              genres: d.genres?.map(g => g.name),
+              overview: d.overview,
+              availability: d.mediaInfo?.status ? OverseerrClient.formatMediaStatus(d.mediaInfo.status) : 'not_requested',
+              seasons: d.seasons?.map(s => {
+                const known = d.mediaInfo?.seasons?.find(k => k.seasonNumber === s.seasonNumber);
+                return {
+                  seasonNumber: s.seasonNumber,
+                  episodes: s.episodeCount,
+                  ...(known && { availability: OverseerrClient.formatMediaStatus(known.status) }),
+                };
+              }),
+            }, null, 2),
+          }],
+        };
+      }
+
+      case "overseerr_get_services": {
+        if (!overseerrClient) throw new Error("Overseerr not configured");
+        const { mediaType, serverId } = args as { mediaType: 'movie' | 'tv'; serverId?: number };
+        const type = mediaType === 'movie' ? 'radarr' as const : 'sonarr' as const;
+        // Pick fields: never pass server connection settings on.
+        const server = (s: Record<string, unknown>) => ({ id: s.id, name: s.name, is4k: s.is4k, isDefault: s.isDefault });
+        let result: unknown;
+        if (serverId === undefined) {
+          result = (await overseerrClient.getServices(type)).map(server);
+        } else {
+          const d = await overseerrClient.getService(type, serverId);
+          result = {
+            ...(d.server && server(d.server)),
+            profiles: d.profiles?.map(p => ({ id: p.id, name: p.name })),
+            rootFolders: d.rootFolders?.map(f => ({ path: f.path, freeSpace: f.freeSpace })),
+          };
+        }
+        return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
+      }
+
       case "overseerr_status": {
         if (!overseerrClient) throw new Error("Overseerr not configured");
         const data = await overseerrClient.getStatus();
@@ -4677,6 +4873,40 @@ async function callTool(params: { name: string; arguments?: Record<string, unkno
           })),
         });
       }
+      case "maintainerr_get_rule_group": {
+        if (!maintainerrClient) throw new Error("Maintainerr not configured");
+        const { ruleGroupId } = args as { ruleGroupId: number };
+        const data = await maintainerrClient.getRuleGroupDetails(ruleGroupId);
+        return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+      }
+
+      case "maintainerr_get_rule_options": {
+        if (!maintainerrClient) throw new Error("Maintainerr not configured");
+        const { application } = args as { application?: number };
+        const data = await maintainerrClient.getRuleOptions(application);
+        return { content: [{ type: "text", text: JSON.stringify(data) }] };
+      }
+
+      case "maintainerr_create_rule_group": {
+        if (!maintainerrClient) throw new Error("Maintainerr not configured");
+        await maintainerrClient.createRuleGroup(args as unknown as RuleGroupInput);
+        return { content: [{ type: "text", text: JSON.stringify({ success: true }) }] };
+      }
+
+      case "maintainerr_update_rule_group": {
+        if (!maintainerrClient) throw new Error("Maintainerr not configured");
+        const { ruleGroupId, ...changes } = args as unknown as RuleGroupChanges & { ruleGroupId: number };
+        await maintainerrClient.updateRuleGroup(ruleGroupId, changes);
+        return { content: [{ type: "text", text: JSON.stringify({ success: true, ruleGroupId }) }] };
+      }
+
+      case "maintainerr_delete_rule_group": {
+        if (!maintainerrClient) throw new Error("Maintainerr not configured");
+        const { ruleGroupId } = args as { ruleGroupId: number };
+        await maintainerrClient.deleteRuleGroup(ruleGroupId);
+        return { content: [{ type: "text", text: JSON.stringify({ success: true, ruleGroupId }) }] };
+      }
+
       case "maintainerr_get_exclusions": {
         if (!maintainerrClient) throw new Error("Maintainerr not configured");
         const a = args as { ruleGroupId?: number; mediaId?: string };

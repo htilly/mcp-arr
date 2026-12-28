@@ -7,6 +7,8 @@
  * API: http://IP:PORT/api/... (auth via X-Api-Key header, key in Settings → General)
  */
 
+import { ToolArgumentError } from "./security.js";
+
 export interface MaintainerrConfig {
   url: string;
   apiKey: string;
@@ -137,6 +139,47 @@ interface ReturnStatus {
   code?: number;
   result?: string;
   message?: string;
+}
+
+/** ServarrAction.DO_NOTHING in Maintainerr. */
+const DO_NOTHING = 4;
+
+export interface RuleGroupChanges {
+  name?: string;
+  description?: string;
+  isActive?: boolean;
+  arrAction?: number;
+  deleteAfterDays?: number;
+  ruleHandlerCronSchedule?: string;
+  rules?: unknown[];
+}
+
+export interface RuleGroupInput extends RuleGroupChanges {
+  name: string;
+  libraryId: string;
+  dataType: string;
+  rules: unknown[];
+  radarrSettingsId?: number;
+  sonarrSettingsId?: number;
+}
+
+interface RuleGroupEntity {
+  id: number;
+  name: string;
+  description?: string;
+  libraryId: string;
+  dataType: string;
+  isActive: boolean;
+  useRules: boolean;
+  ruleHandlerCronSchedule?: string | null;
+  rules?: Array<{ ruleJson: string }>;
+  notifications?: unknown[];
+  collection?: Record<string, unknown> | null;
+}
+
+/** Stored rules are JSON strings; the create/update API takes the parsed objects. */
+function parseRules(rules: RuleGroupEntity['rules']): unknown[] {
+  return (rules ?? []).map((r) => JSON.parse(r.ruleJson) as unknown);
 }
 
 /** Media server item ids are numeric Plex rating keys or hex/GUID Jellyfin/Emby ids. */
@@ -306,6 +349,131 @@ export class MaintainerrClient {
         action: params.remove ? 1 : 0,
       },
     });
+    return MaintainerrClient.checkReturnStatus(res);
+  }
+
+  // Rule groups
+
+  private async getRuleGroup(ruleGroupId: number): Promise<RuleGroupEntity> {
+    const group = await this.request<RuleGroupEntity>('GET', `/rules/${ruleGroupId}`);
+    if (!group || group.id === undefined) throw new Error(`Rule group ${ruleGroupId} not found`);
+    return group;
+  }
+
+  /** One rule group with its parsed rules. Notification settings are left out: they can hold secrets. */
+  async getRuleGroupDetails(ruleGroupId: number): Promise<Record<string, unknown>> {
+    const { notifications, rules, collection, ...group } = await this.getRuleGroup(ruleGroupId);
+    return {
+      ...group,
+      rules: parseRules(rules),
+      collection,
+      notificationCount: notifications?.length ?? 0,
+    };
+  }
+
+  async getRuleOptions(application?: number): Promise<Record<string, unknown>> {
+    const servers = async (type: 'radarr' | 'sonarr') =>
+      // Only id and name: these settings records also hold the API keys.
+      ((await this.request<Array<{ id: number; serverName?: string }>>('GET', `/settings/${type}`)) ?? [])
+        .map(({ id, serverName }) => ({ id, serverName }));
+    const [libraries, radarr, sonarr, constants] = await Promise.all([
+      this.request('GET', '/media-server/libraries'),
+      servers('radarr'),
+      servers('sonarr'),
+      this.request<{ applications?: Array<{ id: number }> }>('GET', '/rules/constants'),
+    ]);
+    const applications = constants?.applications ?? [];
+    return {
+      libraries,
+      radarrServers: radarr,
+      sonarrServers: sonarr,
+      applications: application === undefined ? applications : applications.filter((a) => a.id === application),
+    };
+  }
+
+  async createRuleGroup(input: RuleGroupInput): Promise<ReturnStatus | undefined> {
+    // Maintainerr's own default action is delete. Here nothing is deleted unless asked for.
+    const arrAction = input.arrAction ?? DO_NOTHING;
+    if (arrAction !== DO_NOTHING && input.deleteAfterDays === undefined) {
+      throw new ToolArgumentError('deleteAfterDays is required when arrAction changes or deletes media');
+    }
+    const res = await this.request<ReturnStatus>('POST', '/rules', {
+      body: {
+        name: input.name,
+        description: input.description ?? '',
+        libraryId: input.libraryId,
+        dataType: input.dataType,
+        arrAction,
+        isActive: input.isActive ?? false,
+        useRules: true,
+        rules: input.rules,
+        radarrSettingsId: input.radarrSettingsId,
+        sonarrSettingsId: input.sonarrSettingsId,
+        ruleHandlerCronSchedule: input.ruleHandlerCronSchedule,
+        collection: { deleteAfterDays: input.deleteAfterDays },
+        notifications: [],
+      },
+    });
+    return MaintainerrClient.checkReturnStatus(res);
+  }
+
+  /**
+   * Change some settings of a rule group. Maintainerr replaces the whole group on
+   * update, so everything not given is read first and sent back unchanged.
+   * Library and media type cannot be changed: that would empty the collection.
+   */
+  async updateRuleGroup(ruleGroupId: number, changes: RuleGroupChanges): Promise<ReturnStatus | undefined> {
+    const group = await this.getRuleGroup(ruleGroupId);
+    const c = group.collection;
+    if (!c) throw new Error(`Rule group ${ruleGroupId} has no collection; edit it in the Maintainerr UI`);
+    const keep = <T>(value: T | null): T | undefined => value ?? undefined;
+    const res = await this.request<ReturnStatus>('PUT', '/rules', {
+      body: {
+        id: group.id,
+        name: changes.name ?? group.name,
+        description: changes.description ?? group.description ?? '',
+        libraryId: group.libraryId,
+        dataType: group.dataType,
+        isActive: changes.isActive ?? group.isActive,
+        useRules: group.useRules,
+        ruleHandlerCronSchedule: changes.ruleHandlerCronSchedule ?? group.ruleHandlerCronSchedule,
+        rules: changes.rules ?? parseRules(group.rules),
+        notifications: group.notifications ?? [],
+        arrAction: changes.arrAction ?? c.arrAction,
+        listExclusions: c.listExclusions,
+        cleanupLeftoverFolders: c.cleanupLeftoverFolders,
+        forceSeerr: c.forceSeerr,
+        forceOmbi: c.forceOmbi,
+        tautulliWatchedPercentOverride: keep(c.tautulliWatchedPercentOverride),
+        radarrSettingsId: keep(c.radarrSettingsId),
+        sonarrSettingsId: keep(c.sonarrSettingsId),
+        sportarrSettingsId: keep(c.sportarrSettingsId),
+        radarrQualityProfileId: keep(c.radarrQualityProfileId),
+        sonarrQualityProfileId: keep(c.sonarrQualityProfileId),
+        sportarrQualityProfileId: keep(c.sportarrQualityProfileId),
+        tagInArr: c.tagInArr,
+        keepInMaintainerrOnly: c.keepInMaintainerrOnly,
+        additionalArrSettingsIds: c.additionalArrSettingsIds,
+        collection: {
+          visibleOnRecommended: c.visibleOnRecommended,
+          visibleOnHome: c.visibleOnHome,
+          overlayEnabled: c.overlayEnabled,
+          overlayTemplateId: c.overlayTemplateId,
+          overlayScope: c.overlayScope,
+          deleteAfterDays: changes.deleteAfterDays ?? keep(c.deleteAfterDays),
+          manualCollection: c.manualCollection,
+          manualCollectionName: c.manualCollectionName,
+          keepLogsForMonths: c.keepLogsForMonths,
+          sortTitle: keep(c.sortTitle),
+          mediaServerSort: keep(c.mediaServerSort),
+        },
+      },
+    });
+    return MaintainerrClient.checkReturnStatus(res);
+  }
+
+  async deleteRuleGroup(ruleGroupId: number): Promise<ReturnStatus | undefined> {
+    const res = await this.request<ReturnStatus>('DELETE', `/rules/${ruleGroupId}`);
     return MaintainerrClient.checkReturnStatus(res);
   }
 
