@@ -18,6 +18,10 @@ const CONFIRM_REQUIRED_TOOLS = new Set([
   "overseerr_approve_request",
   "overseerr_decline_request",
   "maintainerr_handle_collections",
+  // Rules decide what gets deleted later.
+  "maintainerr_create_rule_group",
+  "maintainerr_update_rule_group",
+  "maintainerr_delete_rule_group",
 ]);
 
 /**
@@ -44,6 +48,7 @@ const WRITE_TOOLS = new Set([
   "bazarr_download_episode_subtitle",
   "bazarr_download_movie_subtitle",
   "bazarr_reset_providers",
+  "overseerr_request_media",
   "maintainerr_run_rules",
   "maintainerr_postpone_deletion",
   "maintainerr_exclude_media",

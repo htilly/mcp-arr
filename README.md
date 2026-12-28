@@ -447,7 +447,7 @@ Use your actual paths and API keys. Only include the services you use.
 
 - **Roles (HTTP mode)**: tokens of *user*-role accounts only get read-only tools; tools that change state need an *admin* account.
 - **Read-only mode**: set `ARR_READ_ONLY=true` to hide and block every tool that changes state, including deletes, adds, updates, triggered searches, release grabs, manual imports, subtitle downloads, indexer tests and request approvals.
-- **Confirmation**: `sonarr_delete_series`, `sonarr_delete_season`, `sonarr_delete_episode_files`, `radarr_delete_movie`, `radarr_delete_queue_item`, `tautulli_terminate_session`, `overseerr_approve_request`, `overseerr_decline_request`, `maintainerr_handle_collections`, `plex_empty_trash`, `plex_terminate_session`, `qbittorrent_delete_torrents`, `sabnzbd_delete_queue_item` and `sabnzbd_delete_history_item` fail unless called with `confirm: true`. This stops accidental calls, but a model can still set it, so use read-only mode or your client's tool approval prompts if you need a human in the loop. Tools carry `readOnlyHint` and `destructiveHint` annotations for clients that use them.
+- **Confirmation**: `sonarr_delete_series`, `sonarr_delete_season`, `sonarr_delete_episode_files`, `radarr_delete_movie`, `radarr_delete_queue_item`, `tautulli_terminate_session`, `overseerr_approve_request`, `overseerr_decline_request`, `maintainerr_handle_collections`, `maintainerr_create_rule_group`, `maintainerr_update_rule_group`, `maintainerr_delete_rule_group`, `plex_empty_trash`, `plex_terminate_session`, `qbittorrent_delete_torrents`, `sabnzbd_delete_queue_item` and `sabnzbd_delete_history_item` fail unless called with `confirm: true`. This stops accidental calls, but a model can still set it, so use read-only mode or your client's tool approval prompts if you need a human in the loop. Tools carry `readOnlyHint` and `destructiveHint` annotations for clients that use them.
 - **File deletion**: `deleteFiles` defaults to `false`.
 - **Argument validation**: arguments are checked against each tool's schema before any request is sent.
 - **Service URLs**: a configured service URL must include `http://` or `https://`, or the server won't start.
@@ -663,6 +663,9 @@ When `OVERSEERR_URL` and `OVERSEERR_API_KEY` are set:
 | `overseerr_approve_request` | Approve a pending media request. Requires `confirm: true` |
 | `overseerr_decline_request` | Decline a pending media request. Requires `confirm: true` |
 | `overseerr_search` | Search for movies and TV shows (uses TMDB) |
+| `overseerr_request_media` | Request a movie or TV seasons (approved at once with an admin API key) |
+| `overseerr_get_media_details` | Overview, seasons and availability for one title |
+| `overseerr_get_services` | Configured Radarr/Sonarr servers, quality profiles and root folders |
 | `overseerr_status` | Get Overseerr server status and version |
 
 `arr_status` includes Overseerr connection status when configured.
@@ -699,6 +702,11 @@ When `MAINTAINERR_URL` and `MAINTAINERR_API_KEY` are set (API key: Maintainerr â
 | Tool | Description |
 |------|-------------|
 | `maintainerr_status` | Version, health and whether rules are running |
+| `maintainerr_get_rule_group` | One rule group with its rules and settings |
+| `maintainerr_get_rule_options` | Library ids, server ids and rule properties |
+| `maintainerr_create_rule_group` | New rule group, inactive and "do nothing" by default (requires `confirm: true`) |
+| `maintainerr_update_rule_group` | Change some settings or the rules, keeping the rest (requires `confirm: true`) |
+| `maintainerr_delete_rule_group` | Delete a rule group and its collection (requires `confirm: true`) |
 | `maintainerr_get_collections` | Collections marked for removal: item count, size, days until deletion, Sonarr/Radarr action |
 | `maintainerr_get_collection_media` | Items in a collection with size and deletion date |
 | `maintainerr_get_collection_logs` | Collection activity log (added, removed, handled, postponed) |

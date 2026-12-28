@@ -5,7 +5,7 @@
  * API: https://api-docs.overseerr.dev/
  */
 
-import { pathId } from "./security.js";
+import { pathId, ToolArgumentError } from "./security.js";
 import { upstreamErrorDetail } from "./format.js";
 
 export interface OverseerrConfig {
@@ -304,6 +304,42 @@ export class OverseerrClient {
     if (params?.language) searchParams.set('language', params.language);
 
     return this.request<unknown>(`/search?${searchParams.toString()}`);
+  }
+
+  /**
+   * Create a request. With an admin API key Overseerr/Seerr approves it at once.
+   */
+  async createRequest(body: {
+    mediaType: 'movie' | 'tv';
+    mediaId: number;
+    seasons?: number[] | 'all';
+    is4k?: boolean;
+    serverId?: number;
+    profileId?: number;
+    rootFolder?: string;
+  }): Promise<OverseerrRequest> {
+    return this.request<OverseerrRequest>('/request', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    });
+  }
+
+  /** Radarr or Sonarr servers configured in Overseerr. */
+  async getServices(type: 'radarr' | 'sonarr'): Promise<Array<Record<string, unknown>>> {
+    return this.request<Array<Record<string, unknown>>>(`/service/${type}`);
+  }
+
+  /** Quality profiles and root folders of one configured server. */
+  async getService(type: 'radarr' | 'sonarr', serverId: number): Promise<{
+    server?: Record<string, unknown>;
+    profiles?: Array<{ id: number; name: string }>;
+    rootFolders?: Array<{ path: string; freeSpace?: number }>;
+  }> {
+    // Server ids start at 0, so pathId (positive only) cannot be used.
+    if (!Number.isSafeInteger(serverId) || serverId < 0) {
+      throw new ToolArgumentError('serverId must be 0 or a positive integer');
+    }
+    return this.request(`/service/${type}/${serverId}`);
   }
 
   // Helper methods
